@@ -16,6 +16,7 @@ module Statistics.Median.Randomized.Internal.Select (
   maxInRange,
   insertionSortRange,
   heapSortRange,
+  hasLeftChild,
 ) where
 
 import Control.Monad (when)
@@ -35,6 +36,14 @@ maxDepth !len
   | otherwise = 2 * (finiteBitSize (0 :: Int) - countLeadingZeros len)
 {-# INLINE maxDepth #-}
 
+{- | Whether node @root@ has a left child inside a 0-indexed binary heap of
+size @bound@. Checking @root < bound \`div\` 2@ before computing
+@2 * root + 1@ prevents signed 'Int' overflow on 32-bit platforms.
+-}
+hasLeftChild :: Int -> Int -> Bool
+hasLeftChild !root !bound = root >= 0 && bound > 0 && root < (bound `unsafeShiftR` 1)
+{-# INLINE hasLeftChild #-}
+
 {- | In-place introselect on the slice @[lo .. hi]@.
 
 Precondition: @0 <= lo <= k <= hi < VGM.length mv@.
@@ -43,7 +52,7 @@ Postcondition: @mv[lo .. hi]@ is a permutation of its original elements such
 that every element in @mv[lo .. k - 1]@ is @<= mv[k]@ and every element in
 @mv[k + 1 .. hi]@ is @>= mv[k]@.
 
-Expected time: \(O(m)\); worst-case time: \(O(m \log m)\) via heapsort
+Average-case time: \(O(m)\); worst-case time: \(O(m \log m)\) via heapsort
 fallback, where \(m = hi - lo + 1\). Auxiliary space: \(O(1)\).
 -}
 selectInPlace ::
@@ -219,10 +228,10 @@ heapSortRange mv !lo !hi
         siftDown 0 end
         extractAll (end - 1)
 
-  siftDown !root !bound = do
-    let !left = (root `unsafeShiftL` 1) + 1
-    when (left < bound) $ do
-      let !right = left + 1
+  siftDown !root !bound =
+    when (hasLeftChild root bound) $ do
+      let !left = (root `unsafeShiftL` 1) + 1
+          !right = left + 1
       rootVal <- VGM.unsafeRead mv (lo + root)
       leftVal <- VGM.unsafeRead mv (lo + left)
       (best, bestVal) <-

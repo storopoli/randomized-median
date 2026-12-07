@@ -20,7 +20,6 @@ jobs:
         llvm: [false, true]
     permissions:
       contents: read
-      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,21 +63,25 @@ jobs:
         run: cabal build all --enable-tests --enable-benchmarks ${{ matrix.llvm && '-fllvm' || '' }}
 
       - name: Test
-        run: cabal test ${{ matrix.llvm && '-fllvm' || '' }}
+        run: cabal test --enable-tests --enable-benchmarks ${{ matrix.llvm && '-fllvm' || '' }}
 
-      - name: Check Hackage readiness (cabal check, haddock, sdist)
+      - name: Check Hackage readiness (cabal check, haddock, sdist, oldest bounds)
         if: "!matrix.llvm && runner.os == 'Linux' && matrix.ghc == '9.10'"
         run: |
           cabal check
           cabal haddock lib:randomized-median
           cabal sdist
+          sdist_dir=$(mktemp -d)
+          trap 'rm -rf "$sdist_dir"' EXIT
+          tar -xzf dist-newstyle/sdist/randomized-median-*.tar.gz -C "$sdist_dir"
+          (cd "$sdist_dir"/randomized-median-* && cabal test --enable-tests)
+          cabal test --prefer-oldest
 
   format:
     name: Fourmolu
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,7 +103,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,7 +121,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.setup-cabal-fmt.outputs.cabal-store }}
-          key: ${{ runner.os }}-cabal-fmt-${{ hashFiles('**/*.cabal') }}
+          key: ${{ runner.os }}-cabal-fmt-ghc-9.8
           restore-keys: ${{ runner.os }}-cabal-fmt-
 
       - name: Install cabal-fmt
@@ -137,7 +139,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

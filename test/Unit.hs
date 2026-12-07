@@ -2,6 +2,7 @@
 
 module Unit (testUnit) where
 
+import Control.Exception (ErrorCall, evaluate, try)
 import Control.Monad (forM_)
 import Data.List (sort)
 import Data.Maybe (catMaybes)
@@ -9,8 +10,9 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Primitive as VP
 import qualified Data.Vector.Storable as VS
 import qualified Data.Vector.Unboxed as VU
+import Data.Word (Word64)
 import Statistics.Median.Randomized
-import System.Random (RandomGen (..), mkStdGen)
+import System.Random (RandomGen (..), StdGen, mkStdGen, uniformR)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
@@ -19,7 +21,7 @@ refUpper :: (Ord a) => [a] -> Maybe a
 refUpper [] = Nothing
 refUpper xs = Just (sort xs !! (length xs `div` 2))
 
--- | Reference statistical median (mean of two middle elements when even).
+-- | Overflow-safe reference statistical median (mean of two middle elements when even).
 refMean :: (Ord a, Fractional a) => [a] -> Maybe a
 refMean [] = Nothing
 refMean xs =
@@ -28,7 +30,11 @@ refMean xs =
       mid = n `div` 2
    in if odd n
         then Just (s !! mid)
-        else Just ((s !! (mid - 1) + s !! mid) / 2)
+        else
+          let lo = s !! (mid - 1)
+              hi = s !! mid
+              m = (lo + hi) / 2
+           in Just (if lo == hi then lo else if lo <= m && m <= hi then m else lo / 2 + hi / 2)
 
 {- | Degenerate constant generator that always outputs zero bits (used to verify
 termination of 'lasVegasMedian' even with a broken RNG).
@@ -40,6 +46,17 @@ instance RandomGen BrokenGen where
   genWord64 g = (0, g)
   split g = (g, g)
 
+{- | Scripted generator that alternates between @0@ and @maxBound@. On a
+power-of-two length like @n = 1024@, @uniformR (0, 1023)@ masks the low 10
+bits with zero rejections, sampling exclusively index @0@ and index @1023@.
+-}
+newtype TwoCornerGen = TwoCornerGen Bool
+
+instance RandomGen TwoCornerGen where
+  genWord32 (TwoCornerGen b) = (if b then maxBound else 0, TwoCornerGen (not b))
+  genWord64 (TwoCornerGen b) = (if b then maxBound else 0, TwoCornerGen (not b))
+  split g = (g, g)
+
 testUnit :: TestTree
 testUnit =
   testGroup
@@ -48,9 +65,12 @@ testUnit =
     , testCase "all small sizes n = 1 .. 64 (odd and even, around n = 16 and n = 30..31)" testSmallSizes
     , testCase "blog post examples (10_000 even and 10_001 odd)" testBlogExamples
     , testCase "duplicate-heavy and boundary distributions" testDuplicates
+    , testCase "midpoint overflow, subnormals, and infinite endpoints" testMidpointEdgeCases
+    , testCase "strictness: Just results do not retain unevaluated thunks" testStrictness
+    , testCase "interior buffer overflow path (midLen > 4 * sampleSize)" testMidOverflowPath
     , testCase "all vector representations (Boxed, Unboxed, Storable, Primitive, List)" testVectorTypes
     , testCase "IO variants succeed on non-empty vectors" testIOVariants
-    , testCase "With variants advance the generator" testWithVariants
+    , testCase "With variants advance or preserve the generator as specified" testWithVariants
     , testCase "empirical failure rate well below Chebyshev bound n^(-1/4)" testFailureRate
     , testCase "lasVegasMedian terminates under broken RNG and NaN inputs" testTerminationSafety
     ]
@@ -153,6 +173,89 @@ testDuplicates = do
   let boundaryRight = VU.fromList [1.0 .. 5_000.0] <> VU.replicate 5_000 (10_000.0 :: Double)
   assertEqual "boundary max(mid) / eqU" (Just 7500.0) (lasVegasMedianMean g boundaryRight)
 
+testMidpointEdgeCases :: IO ()
+testMidpointEdgeCases = do
+  let g = mkStdGen 42
+      posInf = 1 / 0 :: Double
+      negInf = -1 / 0 :: Double
+
+  -- Large positive Double (sum overflows, midpoint is finite 1.25e308).
+  let largePos = VU.fromList [1.0e308, 1.5e308 :: Double]
+  assertEqual "exactMedianMean large positive Double" (Just 1.25e308) (exactMedianMean largePos)
+  assertEqual "lasVegasMedianMean large positive Double" (Just 1.25e308) (lasVegasMedianMean g largePos)
+
+  -- Large positive Double with n > 30 so the randomized path executes.
+  let largePosBig = VU.replicate 50 (1.0e308 :: Double) <> VU.replicate 50 1.5e308
+  assertEqual "exactMedianMean large positive n=100" (Just 1.25e308) (exactMedianMean largePosBig)
+  assertEqual "lasVegasMedianMean large positive n=100" (Just 1.25e308) (lasVegasMedianMean g largePosBig)
+
+  -- Large negative Double (sum overflows to -Infinity, midpoint is finite -1.25e308).
+  let largeNeg = VU.fromList [-1.5e308, -1.0e308 :: Double]
+  assertEqual "exactMedianMean large negative Double" (Just (-1.25e308)) (exactMedianMean largeNeg)
+  assertEqual "lasVegasMedianMean large negative Double" (Just (-1.25e308)) (lasVegasMedianMean g largeNeg)
+
+  -- Large positive Float (sum overflows to Infinity, midpoint is finite 3.1e38).
+  let largeFloat = VU.fromList [3.0e38, 3.2e38 :: Float]
+  case exactMedianMean largeFloat of
+    Just m -> assertBool "Float midpoint is finite and close to 3.1e38" (not (isInfinite m) && abs (m - 3.1e38) <= 1.0e32)
+    Nothing -> assertFailure "expected Just for non-empty Float vector"
+  case lasVegasMedianMean g largeFloat of
+    Just m -> assertBool "lasVegas Float midpoint is finite" (not (isInfinite m) && abs (m - 3.1e38) <= 1.0e32)
+    Nothing -> assertFailure "expected Just for non-empty Float vector"
+
+  -- Subnormal Doubles: halving first would underflow 5e-324 / 2 to 0.0, giving
+  -- 5e-324 instead of the exact midpoint 1.0e-323.
+  let sub1 = 5.0e-324 :: Double
+      sub2 = 1.5e-323 :: Double
+      subVec = VU.fromList [sub1, sub2]
+  assertEqual "subnormal midpoint preserves precision" (Just ((sub1 + sub2) / 2)) (exactMedianMean subVec)
+
+  -- Infinite endpoints.
+  assertEqual "[0, +Inf]" (Just posInf) (exactMedianMean (VU.fromList [0.0, posInf]))
+  assertEqual "[-Inf, 0]" (Just negInf) (exactMedianMean (VU.fromList [negInf, 0.0]))
+  assertEqual "[+Inf, +Inf]" (Just posInf) (exactMedianMean (VU.fromList [posInf, posInf]))
+  case exactMedianMean (VU.fromList [negInf, posInf]) of
+    Just m -> assertBool "[-Inf, +Inf] yields NaN" (isNaN m)
+    Nothing -> assertFailure "expected Just NaN for [-Inf, +Inf]"
+
+testStrictness :: IO ()
+testStrictness = do
+  let g = mkStdGen 42
+      -- Boxed singleton whose payload is bottom: forcing the Maybe to WHNF must
+      -- force the payload rather than returning Just <thunk>.
+      v = V.singleton (error "forced median" :: Int)
+  resExact <- try (evaluate (exactMedian v)) :: IO (Either ErrorCall (Maybe Int))
+  assertBool "exactMedian forces payload before returning Just" (either (const True) (const False) resExact)
+  resLasVegas <- try (evaluate (lasVegasMedian g v)) :: IO (Either ErrorCall (Maybe Int))
+  assertBool "lasVegasMedian forces payload before returning Just" (either (const True) (const False) resLasVegas)
+  resRand <- try (evaluate (randomizedMedian g v)) :: IO (Either ErrorCall (Maybe Int))
+  assertBool "randomizedMedian forces payload before returning Just" (either (const True) (const False) resRand)
+
+testMidOverflowPath :: IO ()
+testMidOverflowPath = do
+  -- n = 1024 -> sampleSize = ceil(1024^(3/4)) = 182, limit = 4 * 182 = 728.
+  -- TwoCornerGen samples only index 0 (value 0) and index 1023 (value 1023),
+  -- so d = 0, u = 1023, and midLen = 1022 > 728.
+  let vInterior = VU.generate 1024 id
+  assertEqual
+    "interior overflow returns Nothing when median is strictly inside (d, u)"
+    Nothing
+    (randomizedMedian (TwoCornerGen False) vInterior)
+
+  -- n = 8192 -> sampleSize = ceil(8192^(3/4)) = 862, limit = 4 * 862 = 3448.
+  -- Put 4097 copies of 0 (ranks 0..4096, covering median rank 4096 in eqD),
+  -- 4094 strictly interior elements (4094 > 3448 -> interior buffer overflows),
+  -- and 1 copy of 10_000 at index 8191. Because the median rank falls in eqD,
+  -- the exact answer 0 is still returned without needing the interior buffer.
+  let vEndpoint =
+        VU.replicate 4097 (0 :: Int)
+          <> VU.generate 4094 (+ 1)
+          <> VU.singleton 10_000
+  assertEqual
+    "interior overflow still returns Just d when target rank falls in eqD"
+    (Just 0)
+    (randomizedMedian (TwoCornerGen False) vEndpoint)
+
 testVectorTypes :: IO ()
 testVectorTypes = do
   let xs = [1000, 999 .. 1 :: Double]
@@ -181,17 +284,57 @@ testIOVariants = do
   r2 <- randomizedMedianMeanIO evenV
   assertBool "randomizedMedianMeanIO returns Nothing or exact" (maybe True (== 2500.5) r2)
 
+advanceDraws :: Int -> Int -> StdGen -> StdGen
+advanceDraws 0 _ g = g
+advanceDraws k n g =
+  let (_, g') = uniformR (0, n - 1) g
+   in advanceDraws (k - 1) n g'
+
+nextWord :: StdGen -> Word64
+nextWord g = fst (genWord64 g)
+
 testWithVariants :: IO ()
 testWithVariants = do
-  let v = VU.fromList [1 .. 1_001 :: Double]
-      (r1, g1) = randomizedMedianWith (mkStdGen 42) v
-      (r2, g2) = lasVegasMedianWith g1 v
-      (r3, g3) = randomizedMedianMeanWith g2 v
-      (r4, _g4) = lasVegasMedianMeanWith g3 v
+  let g0 = mkStdGen 42
+      -- Empty and small (n <= 30) inputs take the exact fallback and preserve g0.
+      (rEmpty, gEmpty) = randomizedMedianWith g0 (VU.empty :: VU.Vector Double)
+      (rSmall, gSmall) = randomizedMedianWith g0 (VU.fromList [1 .. 10 :: Double])
+      (rSmallLV, gSmallLV) = lasVegasMedianWith g0 (VU.fromList [1 .. 10 :: Double])
+  assertEqual "empty returns Nothing" Nothing rEmpty
+  assertEqual "empty preserves generator" (nextWord g0) (nextWord gEmpty)
+  assertEqual "small returns exact median" (Just 6.0) rSmall
+  assertEqual "small randomizedMedianWith preserves generator" (nextWord g0) (nextWord gSmall)
+  assertEqual "small lasVegasMedianWith returns exact median" (Just 6.0) rSmallLV
+  assertEqual "small lasVegasMedianWith preserves generator" (nextWord g0) (nextWord gSmallLV)
+
+  -- Large vector (n = 1001 > 30): sampleSize = ceil(1001^(3/4)) = 178 draws.
+  let n = 1_001 :: Int
+      v = VU.fromList [1 .. fromIntegral n :: Double]
+      sqrtN = sqrt (fromIntegral n :: Double)
+      sampleSize = ceiling (sqrtN * sqrt sqrtN) :: Int
+      expectedG1 = advanceDraws sampleSize n g0
+      (r1, g1) = randomizedMedianWith g0 v
   assertBool "r1 exact or Nothing" (maybe True (== 501.0) r1)
-  assertEqual "r2 exact" (Just 501.0) r2
-  assertBool "r3 exact or Nothing" (maybe True (== 501.0) r3)
-  assertEqual "r4 exact" (Just 501.0) r4
+  assertBool "generator actually advanced" (nextWord g1 /= nextWord g0)
+  assertEqual "g1 matches sampleSize draws of uniformR (0, n - 1)" (nextWord expectedG1) (nextWord g1)
+
+  -- lasVegasMedianWith ends at the same generator state as manually repeating randomizedMedianWith.
+  let manualLoop g =
+        case randomizedMedianWith g v of
+          (Just m, g') -> (Just m, g')
+          (Nothing, g') -> manualLoop g'
+      (rLV, gLV) = lasVegasMedianWith g0 v
+      (rManual, gManual) = manualLoop g0
+  assertEqual "lasVegasMedianWith result matches manual loop" rManual rLV
+  assertEqual "lasVegasMedianWith generator matches manual loop" (nextWord gManual) (nextWord gLV)
+
+  -- Mean variants also advance the generator.
+  let (rMean, gMean) = randomizedMedianMeanWith g0 v
+      (rLVMean, gLVMean) = lasVegasMedianMeanWith g0 v
+  assertBool "rMean exact or Nothing" (maybe True (== 501.0) rMean)
+  assertEqual "gMean matches sampleSize draws" (nextWord expectedG1) (nextWord gMean)
+  assertEqual "rLVMean exact" (Just 501.0) rLVMean
+  assertEqual "gLVMean matches manual loop" (nextWord gManual) (nextWord gLVMean)
 
 testFailureRate :: IO ()
 testFailureRate = do
@@ -202,10 +345,10 @@ testFailureRate = do
       successes = catMaybes results
       failures = trials - length successes
   assertBool "every successful trial returns the exact median" (all (== 5001) successes)
-  -- Chebyshev upper bound for n = 10_001 is n^(-1/4) ~= 0.10; empirical rate is much lower.
+  -- Chebyshev upper bound for n = 10_001 is n^(-1/4) ~= 0.10; empirical rate is near 0%.
   assertBool
     ("too many failures: " <> show failures <> " / " <> show trials)
-    (failures <= 15)
+    (failures <= 5)
 
 testTerminationSafety :: IO ()
 testTerminationSafety = do

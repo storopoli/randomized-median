@@ -14,24 +14,30 @@ the companion blog post:
 
 ## Algorithm Overview
 
-Given an immutable vector $S$ of $n$ elements from a totally ordered type:
+Given an immutable vector `S` of `n` elements from a totally ordered type:
 
-1. Sample $r = \lceil n^{3/4} \rceil$ elements uniformly at random with
-   replacement.
+1. Sample `r = ceil(n^(3/4))` elements uniformly at random with replacement.
 2. Select two sample order statistics bracketing the median:
-   $d$ at rank $\lfloor \frac{1}{2} n^{3/4} - \sqrt{n} \rfloor$ and
-   $u$ at rank $\lceil \frac{1}{2} n^{3/4} + \sqrt{n} \rceil$.
-3. Scan $S$ once (read-only, without copying $S$) to count elements $< d$,
-   $== d$, $== u$, and $> u$, collecting elements strictly in $(d, u)$ into a
-   buffer capped at $4r$.
-4. If the median falls outside $[d, u]$ or the middle buffer exceeds $4r$, fail
+   `d` at 1-based rank `floor(n^(3/4) / 2 - sqrt(n))` and
+   `u` at 1-based rank `ceil(n^(3/4) / 2 + sqrt(n))`.
+3. Scan `S` once (read-only, without copying `S`) to count elements `< d`,
+   `== d`, and `== u`, collecting elements strictly in `(d, u)` into a scratch
+   buffer capped at `4r`.
+4. If a requested median rank falls outside `[d, u]`, or if a requested rank
+   lands strictly inside `(d, u)` while the interior count exceeds `4r`, fail
    (`Nothing`); otherwise resolve the exact median via in-place introselect.
 
 The algorithm has **one-sided (Las Vegas) error**: it either returns the exact
-median or `Nothing`, with single-attempt failure probability at most
-$n^{-1/4}$. It runs in $O(n)$ time with $O(n^{3/4})$ auxiliary space and never
-copies the input vector. The `lasVegasMedian*` family automatically retries on
-failure so it always succeeds on non-empty vectors.
+median or `Nothing`. For distinct elements and a single rank, Chebyshev's
+inequality bounds the single-attempt failure probability by `n^(-1/4)`
+(empirical failure rates are much lower). A single randomized attempt for
+`n > 30` runs in `O(n)` time with `O(n^(3/4))` auxiliary space and does not
+copy the input vector. Small inputs (`n <= 30`, where the asymptotic bracket
+indices do not fall inside `R`) fall back directly to exact in-place selection
+on a copy in `O(1)` time and space. The `lasVegasMedian*` family retries up to
+64 attempts with fresh randomness and falls back to `exactMedian` (`O(n)`
+space, `O(n log n)` worst-case time) only if all 64 attempts fail (probability
+`< 10^-23` under a valid PRNG and total order).
 
 ## Usage
 
@@ -63,7 +69,8 @@ ioExample = do
 
 These examples are compiled and run by the test suite (`test/Example.hs`),
 which also verifies that this README and the module Haddock header show them
-verbatim.
+verbatim. Compile client code with `-O` (Cabal's default) so GHC specializes
+the generic `Data.Vector.Generic` loops to unboxed operations.
 
 ## Documentation
 
@@ -72,21 +79,22 @@ are hosted on [Hackage][hackage].
 
 ## Benchmarks
 
-Measured with Criterion on GHC 9.10.3 (`x86_64-linux`) over shuffled unboxed
-vectors (`Data.Vector.Unboxed.Vector`), comparing zero-copy `randomizedMedian`
-(Algorithm 3.1, $O(n^{3/4})$ auxiliary space) against copying + in-place
-introselect (`exactMedian`, $O(n)$ space) and copying + in-place introsort
-(`sortMedian`, $O(n \log n)$ time, $O(n)$ space):
+Measured with Criterion on GHC 9.10.3 (native code generator, `-O2`,
+`x86_64-linux`, AMD EPYC-Rome) over shuffled vectors (independent shuffle and
+sampling seeds, with exactness verified in untimed setup), comparing zero-copy
+`randomizedMedian` (`O(n^(3/4))` auxiliary space) against copying + in-place
+`vector-algorithms` `Intro.select` (`O(n)` space), our `exactMedian` (`O(n)`
+space), and `vector-algorithms` `Intro.sort` (`O(n log n)` time, `O(n)` space):
 
-| Input | `randomizedMedian` | `lasVegasMedian` | `exactMedian` (introselect) | `sortMedian` (introsort) | Speedup vs. sort |
-|---|---:|---:|---:|---:|---:|
-| `Double`, $n = 10{,}001$ | 44.5 µs | 36.4 µs | 74.6 µs | 718.0 µs | 16.2x |
-| `Double`, $n = 100{,}001$ | 477.6 µs | 507.9 µs | 1.03 ms | 9.23 ms | 19.3x |
-| `Double`, $n = 1{,}000{,}001$ | 4.92 ms | 4.45 ms | 14.69 ms | 111.4 ms | 22.6x |
-| `Double`, $n = 10{,}000{,}001$ | 37.80 ms | 36.46 ms | 139.9 ms | 1.31 s | 34.7x |
-| `Int`, $n = 1{,}000{,}001$ | 3.79 ms | — | 11.07 ms | 82.38 ms | 21.7x |
-| Boxed `Double`, $n = 1{,}000{,}001$ | 16.67 ms | — | 22.69 ms | 292.3 ms | 17.5x |
-| `Double` (10 distinct), $n = 1{,}000{,}001$ | 2.69 ms | — | 8.80 ms | 26.81 ms | 10.0x |
+| Input | `randomizedMedian` | `lasVegasMedianIO` | `vector-algorithms` select | `exactMedian` | `vector-algorithms` sort | vs. `select` | vs. `sort` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Unboxed `Double`, `n = 10,001` | 35.5 µs | 90.5 µs | 38.7 µs | 30.3 µs | 671.0 µs | 1.1x | 18.9x |
+| Unboxed `Double`, `n = 100,001` | 588.5 µs | 613.1 µs | 1.33 ms | 1.04 ms | 8.81 ms | 2.3x | 15.0x |
+| Unboxed `Double`, `n = 1,000,001` | 4.41 ms | 4.46 ms | 15.17 ms | 14.19 ms | 103.7 ms | 3.4x | 23.5x |
+| Unboxed `Double`, `n = 10,000,001` | 37.29 ms | 38.65 ms | 85.20 ms | 114.0 ms | 1.19 s | 2.3x | 31.9x |
+| Unboxed `Int`, `n = 1,000,001` | 4.05 ms | — | 11.71 ms | 10.93 ms | 81.26 ms | 2.9x | 20.1x |
+| Boxed `Double`, `n = 1,000,001` | 14.24 ms | — | 44.83 ms | 22.04 ms | 317.0 ms | 3.1x | 22.3x |
+| Unboxed `Double` (10 distinct), `n = 1,000,001` | 2.73 ms | — | 5.63 ms | 5.11 ms | 31.09 ms | 2.1x | 11.4x |
 
 Run the Criterion benchmark suite yourself with:
 
@@ -100,8 +108,8 @@ Requires [GHCup][ghcup] (GHC 9.10+ and Cabal 3.0+).
 
 ```console
 $ cabal build all --enable-tests --enable-benchmarks
-$ cabal test
-$ cabal haddock
+$ cabal test --enable-tests --enable-benchmarks
+$ cabal haddock lib:randomized-median
 ```
 
 [mitzenmacher-upfal]: https://www.cambridge.org/core/books/probability-and-computing/58333339C4D0269E450A39A286F50469

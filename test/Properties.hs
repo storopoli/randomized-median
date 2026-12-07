@@ -34,7 +34,11 @@ refMean xs =
       mid = n `div` 2
    in if odd n
         then Just (s !! mid)
-        else Just ((s !! (mid - 1) + s !! mid) / 2)
+        else
+          let lo = s !! (mid - 1)
+              hi = s !! mid
+              m = (lo + hi) / 2
+           in Just (if lo == hi then lo else if lo <= m && m <= hi then m else lo / 2 + hi / 2)
 
 shuffleInPlace :: (PrimMonad m, VGM.MVector v a, StatefulGen g m) => g -> v (PrimState m) a -> m ()
 shuffleInPlace gen mv = go (VGM.length mv - 1)
@@ -70,14 +74,17 @@ testProperties =
     "QuickCheck properties"
     [ testProperty "exactMedian matches sorted reference (Int)" propExactUpperInt
     , testProperty "exactMedianMean matches sorted reference (Rational)" propExactMeanRational
+    , testProperty "exactMedianMean matches sorted reference (Float)" propExactMeanFloat
     , testProperty "randomizedMedian never returns a wrong value (small/medium)" propOneSidedSmall
     , testProperty "randomizedMedian never returns a wrong value (large n=31..2000)" propOneSidedLarge
     , testProperty "randomizedMedianMean never returns a wrong value (Rational)" propOneSidedMean
     , testProperty "lasVegasMedian always matches exact median (large n=31..2000)" propLasVegasLarge
     , testProperty "lasVegasMedian always matches exact median (heavy duplicates)" propLasVegasDuplicates
     , testProperty "lasVegasMedianMean always matches exact mean (Rational, large)" propLasVegasMeanLarge
+    , testProperty "lasVegasMedianMean always matches exact mean (heavy duplicates)" propLasVegasMeanDuplicates
+    , testProperty "lasVegasMedianMean matches sorted reference (Float)" propLasVegasMeanFloat
     , testProperty "lasVegasMedian is permutation-invariant" propPermutationInvariance
-    , testProperty "randomizedMedian is deterministic for fixed seed" propDeterministic
+    , testProperty "pure and stateful APIs agree for fixed seed" propPureStatefulAgreement
     , testProperty "list wrappers agree with vector functions" propListWrappers
     ]
 
@@ -86,6 +93,9 @@ propExactUpperInt xs = exactMedian (VU.fromList xs) === refUpper xs
 
 propExactMeanRational :: [Rational] -> Property
 propExactMeanRational xs = exactMedianMean (V.fromList xs) === refMean xs
+
+propExactMeanFloat :: [Float] -> Property
+propExactMeanFloat xs = exactMedianMean (VU.fromList xs) === refMean xs
 
 propOneSidedSmall :: Int -> [Int] -> Property
 propOneSidedSmall seed xs =
@@ -124,16 +134,34 @@ propLasVegasMeanLarge seed =
     let rs = map fromIntegral xs :: [Rational]
      in lasVegasMedianMean (mkStdGen seed) (V.fromList rs) === refMean rs
 
+propLasVegasMeanDuplicates :: Int -> Property
+propLasVegasMeanDuplicates seed =
+  forAll genDuplicateInts $ \xs ->
+    let rs = map fromIntegral xs :: [Rational]
+     in lasVegasMedianMean (mkStdGen seed) (V.fromList rs) === refMean rs
+
+propLasVegasMeanFloat :: Int -> [Float] -> Property
+propLasVegasMeanFloat seed xs =
+  lasVegasMedianMean (mkStdGen seed) (VU.fromList xs) === refMean xs
+
 propPermutationInvariance :: Int -> Int -> NonEmptyList Int -> Property
 propPermutationInvariance seed1 seed2 (NonEmpty xs) =
   let v = VU.fromList xs
       vShuffled = shuffleVec seed1 v
    in lasVegasMedian (mkStdGen seed2) v === lasVegasMedian (mkStdGen seed2) vShuffled
 
-propDeterministic :: Int -> [Int] -> Property
-propDeterministic seed xs =
-  let v = VU.fromList xs
-   in randomizedMedian (mkStdGen seed) v === randomizedMedian (mkStdGen seed) v
+propPureStatefulAgreement :: Int -> [Int] -> Property
+propPureStatefulAgreement seed xs =
+  let v1 = VU.fromList xs
+      v2 = VU.force (VU.fromList xs)
+      pureRes = randomizedMedian (mkStdGen seed) v1
+      withRes = fst (randomizedMedianWith (mkStdGen seed) v2)
+      statefulRes = runSTGen_ (mkStdGen seed) (`randomizedMedianM` v2)
+      lvPure = lasVegasMedian (mkStdGen seed) v1
+      lvStateful = runSTGen_ (mkStdGen seed) (`lasVegasMedianM` v2)
+   in pureRes === withRes
+        .&&. pureRes === statefulRes
+        .&&. lvPure === lvStateful
 
 propListWrappers :: Int -> [Int] -> Property
 propListWrappers seed xs =

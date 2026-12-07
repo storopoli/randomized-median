@@ -1,11 +1,13 @@
 module Select (testSelect) where
 
+import Control.Monad (forM_)
 import Control.Monad.ST (runST)
 import Data.List (sort)
 import qualified Data.Vector as V
 import qualified Data.Vector.Generic as VG
 import qualified Data.Vector.Unboxed as VU
 import Statistics.Median.Randomized.Internal.Select (
+  hasLeftChild,
   heapSortRange,
   insertionSortRange,
   maxInRange,
@@ -32,6 +34,7 @@ testSelect =
     , testProperty "minInRange and maxInRange match reference" propMinMax
     , testCase "selectInPlace handles adversarial inputs" testAdversarial
     , testCase "selectInPlace and sortInPlace terminate on NaN" testNaNTermination
+    , testCase "hasLeftChild avoids signed Int overflow at heap boundaries" testHasLeftChildBoundary
     ]
 
 runSelect :: (VG.Vector v a, Ord a) => v a -> Int -> Int -> Int -> v a
@@ -182,3 +185,22 @@ testNaNTermination = do
         VU.unsafeFreeze mv
   assertBool "selectInPlace terminates with same length" (VU.length sel == VU.length v)
   assertBool "sortInPlace terminates with same length" (VU.length sorted == VU.length v)
+
+testHasLeftChildBoundary :: IO ()
+testHasLeftChildBoundary = do
+  let halfMax = maxBound `div` 2 :: Int
+  assertBool "negative root has no child" (not (hasLeftChild (-1) 10))
+  assertBool "zero bound has no child" (not (hasLeftChild 0 0))
+  assertBool "singleton heap has no child" (not (hasLeftChild 0 1))
+  assertBool "two-element heap root has left child" (hasLeftChild 0 2)
+  assertBool "two-element heap leaf has no child" (not (hasLeftChild 1 2))
+  assertBool "halfMax - 1 has left child at maxBound" (hasLeftChild (halfMax - 1) maxBound)
+  assertBool "halfMax has no left child at maxBound (would overflow 2*root+1)" (not (hasLeftChild halfMax maxBound))
+  assertBool "halfMax + 1 has no left child at maxBound" (not (hasLeftChild (halfMax + 1) maxBound))
+  assertBool "maxBound leaf has no left child" (not (hasLeftChild maxBound maxBound))
+  forM_ [0 .. 32 :: Int] $ \bound ->
+    forM_ [0 .. bound] $ \root ->
+      assertEqual
+        ("exact match bound=" <> show bound <> " root=" <> show root)
+        (2 * root + 1 < bound)
+        (hasLeftChild root bound)
