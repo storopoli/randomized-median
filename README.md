@@ -1,33 +1,118 @@
-# Randomized Median Algorithm
+# randomized-median
 
-Some computations that are intractable deterministically can be replaced with randomized algorithms,
-if you are willing to replace the deterministic computed quantity with a probabilistic approximated interval.
+[![](https://img.shields.io/hackage/v/randomized-median?color=blue)](https://hackage.haskell.org/package/randomized-median)
+![](https://img.shields.io/badge/license-MIT-brightgreen)
+[![](https://img.shields.io/badge/haddock-randomized--median-lightblue)](https://hackage-content.haskell.org/package/randomized-median/docs/Statistics-Median-Randomized.html)
 
-This is a simple implementation in Haskell of the "Randomized Median Algorithm" described
-in the textbook "Probability and Computing" by Michael Mitzenmacher and Eli Upfal.
+A fast, pure Haskell implementation of the randomized linear-time median
+algorithm (Algorithm 3.1) from Michael Mitzenmacher and Eli Upfal's textbook
+[*Probability and Computing*][mitzenmacher-upfal].
 
-If you want to learn more about the algorithm, check my blog post [here](https://storopoli.com/blog/randomness).
+For background and the probabilistic analysis via Chebyshev's inequality, see
+the companion blog post:
+[*Randomness in computation: sprinkle a little bit of randomness, and voilà!*][blogpost].
+
+## Algorithm Overview
+
+Given an immutable vector `S` of `n` elements from a totally ordered type:
+
+1. Sample `r = ceil(n^(3/4))` elements uniformly at random with replacement.
+2. Select two sample order statistics bracketing the median:
+   `d` at 1-based rank `floor(n^(3/4) / 2 - sqrt(n))` and
+   `u` at 1-based rank `ceil(n^(3/4) / 2 + sqrt(n))`.
+3. Scan `S` once (read-only, without copying `S`) to count elements `< d`,
+   `== d`, and `== u`, collecting elements strictly in `(d, u)` into a scratch
+   buffer capped at `4r`.
+4. If a requested median rank falls outside `[d, u]`, or if a requested rank
+   lands strictly inside `(d, u)` while the interior count exceeds `4r`, fail
+   (`Nothing`); otherwise resolve the exact median via in-place introselect.
+
+The algorithm has **one-sided (Las Vegas) error**: it either returns the exact
+median or `Nothing`. For distinct elements and a single rank, Chebyshev's
+inequality bounds the single-attempt failure probability by `n^(-1/4)`
+(empirical failure rates are much lower). A single randomized attempt for
+`n > 30` runs in `O(n)` time with `O(n^(3/4))` auxiliary space and does not
+copy the input vector. Small inputs (`n <= 30`, where the asymptotic bracket
+indices do not fall inside `R`) fall back directly to exact in-place selection
+on a copy in `O(1)` time and space. The `lasVegasMedian*` family retries up to
+64 attempts with fresh randomness and falls back to `exactMedian` (`O(n)`
+space, `O(n log n)` worst-case time) only if all 64 attempts fail (probability
+`< 10^-23` under a valid PRNG and total order).
 
 ## Usage
 
-```bash
-stack run
+<!-- example start -->
+```haskell
+import qualified Data.Vector.Unboxed as VU
+import Statistics.Median.Randomized
+import System.Random (mkStdGen)
+
+-- | Compute the median of an unboxed vector with a deterministic seed.
+vectorExample :: Maybe Double
+vectorExample =
+  let xs = VU.fromList [1 .. 10001 :: Double]
+   in lasVegasMedian (mkStdGen 42) xs
+
+-- | Compute the exact statistical median (mean of two middle elements when even).
+evenMeanExample :: Maybe Double
+evenMeanExample =
+  let xs = VU.fromList [1 .. 10000 :: Double]
+   in lasVegasMedianMean (mkStdGen 42) xs
+
+-- | Compute the Las Vegas median in IO using the global RNG.
+ioExample :: IO (Maybe Int)
+ioExample = do
+  let xs = VU.fromList [1 .. 10001 :: Int]
+  lasVegasMedianIO xs
+```
+<!-- example end -->
+
+These examples are compiled and run by the test suite (`test/Example.hs`),
+which also verifies that this README and the module Haddock header show them
+verbatim. Compile client code with `-O` (Cabal's default) so GHC specializes
+the generic `Data.Vector.Generic` loops to unboxed operations.
+
+## Documentation
+
+Haddocks (API documentation, complexity guarantees, and edge-case semantics)
+are hosted on [Hackage][hackage].
+
+## Benchmarks
+
+Measured with Criterion on GHC 9.10.3 (native code generator, `-O2`,
+`x86_64-linux`, AMD EPYC-Rome) over shuffled vectors (independent shuffle and
+sampling seeds, with exactness verified in untimed setup), comparing zero-copy
+`randomizedMedian` (`O(n^(3/4))` auxiliary space) against copying + in-place
+`vector-algorithms` `Intro.select` (`O(n)` space), our `exactMedian` (`O(n)`
+space), and `vector-algorithms` `Intro.sort` (`O(n log n)` time, `O(n)` space):
+
+| Input | `randomizedMedian` | `lasVegasMedianIO` | `vector-algorithms` select | `exactMedian` | `vector-algorithms` sort | vs. `select` | vs. `sort` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Unboxed `Double`, `n = 10,001` | 35.5 µs | 90.5 µs | 38.7 µs | 30.3 µs | 671.0 µs | 1.1x | 18.9x |
+| Unboxed `Double`, `n = 100,001` | 588.5 µs | 613.1 µs | 1.33 ms | 1.04 ms | 8.81 ms | 2.3x | 15.0x |
+| Unboxed `Double`, `n = 1,000,001` | 4.41 ms | 4.46 ms | 15.17 ms | 14.19 ms | 103.7 ms | 3.4x | 23.5x |
+| Unboxed `Double`, `n = 10,000,001` | 37.29 ms | 38.65 ms | 85.20 ms | 114.0 ms | 1.19 s | 2.3x | 31.9x |
+| Unboxed `Int`, `n = 1,000,001` | 4.05 ms | — | 11.71 ms | 10.93 ms | 81.26 ms | 2.9x | 20.1x |
+| Boxed `Double`, `n = 1,000,001` | 14.24 ms | — | 44.83 ms | 22.04 ms | 317.0 ms | 3.1x | 22.3x |
+| Unboxed `Double` (10 distinct), `n = 1,000,001` | 2.73 ms | — | 5.63 ms | 5.11 ms | 31.09 ms | 2.1x | 11.4x |
+
+Run the Criterion benchmark suite yourself with:
+
+```console
+$ cabal bench --enable-benchmarks
 ```
 
-## Performance
+## Development
 
-```bash
-============================
-Testing with 10_000_001 shuffled elements
+Requires [GHCup][ghcup] (GHC 9.10+ and Cabal 3.0+).
 
-Exact median calculation:
-  Result: 5000001.0
-  Time: 18.906611 seconds
-
-Randomized approximate median calculation:
-  Result: 5000001.0
-  Time: 1.095511 seconds
-
-Error percentage: 0.0000%
-Speedup factor: 17.26x
+```console
+$ cabal build all --enable-tests --enable-benchmarks
+$ cabal test --enable-tests --enable-benchmarks
+$ cabal haddock lib:randomized-median
 ```
+
+[mitzenmacher-upfal]: https://www.cambridge.org/core/books/probability-and-computing/58333339C4D0269E450A39A286F50469
+[blogpost]: https://storopoli.com/posts/2025-04-07-randomness.html
+[hackage]: https://hackage.haskell.org/package/randomized-median
+[ghcup]: https://www.haskell.org/ghcup/

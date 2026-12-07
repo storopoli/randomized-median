@@ -1,0 +1,5 @@
+# Intentionally use `not (d < u)` in `resolveFromSampleM` so NaN brackets
+# take the zero-allocation path instead of allocating the middle buffer.
+- ignore:
+    name: "Use >="
+    within: [Statistics.Median.Randomized]

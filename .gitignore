@@ -1,7 +1,6 @@
-.stack-work/
+# Haskell
 dist-newstyle/
+cabal.project.local
+cabal.project.local~
 tags
 *~
-
-# Managed by Nix
-.pre-commit-config.yaml
