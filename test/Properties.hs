@@ -6,9 +6,10 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Generic as VG
 import qualified Data.Vector.Generic.Mutable as VGM
 import qualified Data.Vector.Unboxed as VU
+import Data.Word (Word64)
 import Statistics.Median.Randomized
-import System.Random (mkStdGen)
-import System.Random.Stateful (StatefulGen, runSTGen_, uniformRM)
+import System.Random (RandomGen (..), StdGen, mkStdGen)
+import System.Random.Stateful (StatefulGen, runSTGen, runSTGen_, uniformRM)
 import Test.QuickCheck (
   Gen,
   NonEmptyList (..),
@@ -157,26 +158,32 @@ pureStatefulAgreementOn seed xs =
       v2 = VU.force (VU.fromList xs)
       r1 = V.fromList (map fromIntegral xs :: [Rational])
       r2 = V.force r1
+      genState :: StdGen -> Word64
+      genState = fst . genWord64
       pureRes = randomizedMedian (mkStdGen seed) v1
-      withRes = fst (randomizedMedianWith (mkStdGen seed) v2)
-      statefulRes = runSTGen_ (mkStdGen seed) (`randomizedMedianM` v2)
+      (withRes, gWith) = randomizedMedianWith (mkStdGen seed) v2
+      (statefulRes, gStateful) = runSTGen (mkStdGen seed) (`randomizedMedianM` v2)
       lvPure = lasVegasMedian (mkStdGen seed) v1
-      lvWith = fst (lasVegasMedianWith (mkStdGen seed) v2)
-      lvStateful = runSTGen_ (mkStdGen seed) (`lasVegasMedianM` v2)
+      (lvWith, gLvWith) = lasVegasMedianWith (mkStdGen seed) v2
+      (lvStateful, gLvStateful) = runSTGen (mkStdGen seed) (`lasVegasMedianM` v2)
       pureMean = randomizedMedianMean (mkStdGen seed) r1
-      withMean = fst (randomizedMedianMeanWith (mkStdGen seed) r2)
-      statefulMean = runSTGen_ (mkStdGen seed) (`randomizedMedianMeanM` r2)
+      (withMean, gWithMean) = randomizedMedianMeanWith (mkStdGen seed) r2
+      (statefulMean, gStatefulMean) = runSTGen (mkStdGen seed) (`randomizedMedianMeanM` r2)
       lvPureMean = lasVegasMedianMean (mkStdGen seed) r1
-      lvWithMean = fst (lasVegasMedianMeanWith (mkStdGen seed) r2)
-      lvStatefulMean = runSTGen_ (mkStdGen seed) (`lasVegasMedianMeanM` r2)
+      (lvWithMean, gLvWithMean) = lasVegasMedianMeanWith (mkStdGen seed) r2
+      (lvStatefulMean, gLvStatefulMean) = runSTGen (mkStdGen seed) (`lasVegasMedianMeanM` r2)
    in pureRes === withRes
         .&&. pureRes === statefulRes
+        .&&. genState gWith === genState gStateful
         .&&. lvPure === lvWith
         .&&. lvPure === lvStateful
+        .&&. genState gLvWith === genState gLvStateful
         .&&. pureMean === withMean
         .&&. pureMean === statefulMean
+        .&&. genState gWithMean === genState gStatefulMean
         .&&. lvPureMean === lvWithMean
         .&&. lvPureMean === lvStatefulMean
+        .&&. genState gLvWithMean === genState gLvStatefulMean
 
 propPureStatefulAgreement :: Int -> [Int] -> Property
 propPureStatefulAgreement = pureStatefulAgreementOn
