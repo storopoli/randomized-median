@@ -101,7 +101,7 @@ propExactMeanFloat xs = exactMedianMean (VU.fromList xs) === refMean xs
 propOneSidedSmall :: Int -> [Int] -> Property
 propOneSidedSmall seed xs =
   case randomizedMedian (mkStdGen seed) (VU.fromList xs) of
-    Nothing -> True === True
+    Nothing -> (null xs || length xs > 30) === True
     Just m -> Just m === refUpper xs
 
 propOneSidedLarge :: Int -> Property
@@ -173,7 +173,15 @@ propListWrappers :: Int -> [Int] -> Property
 propListWrappers seed xs =
   let rs = map fromIntegral xs :: [Rational]
       g = mkStdGen seed
-   in lasVegasMedianList g xs === refUpper xs
+      randOk = case randomizedMedianList g xs of
+        Nothing -> (null xs || length xs > 30) === True
+        Just m -> Just m === refUpper xs
+      randMeanOk = case randomizedMedianMeanList g rs of
+        Nothing -> (null xs || length xs > 30) === True
+        Just m -> Just m === refMean rs
+   in randOk
+        .&&. randMeanOk
+        .&&. lasVegasMedianList g xs === refUpper xs
         .&&. lasVegasMedianMeanList g rs === refMean rs
         .&&. exactMedianList xs === refUpper xs
         .&&. exactMedianMeanList rs === refMean rs
