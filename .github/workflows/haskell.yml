@@ -60,19 +60,29 @@ jobs:
         run: cabal build --dependencies-only --enable-tests --enable-benchmarks all
 
       - name: Build
-        run: cabal build all --enable-tests --enable-benchmarks ${{ matrix.llvm && '-fllvm' || '' }}
+        run: cabal build all --enable-tests --enable-benchmarks ${{ matrix.llvm && '-fllvm' || '--ghc-options=-Werror' }}
 
       - name: Test
-        run: cabal test --enable-tests --enable-benchmarks ${{ matrix.llvm && '-fllvm' || '' }}
+        run: cabal test --enable-tests --enable-benchmarks ${{ matrix.llvm && '-fllvm' || '--ghc-options=-Werror' }}
 
       - name: Check Hackage readiness (cabal check, haddock, sdist, oldest bounds)
         if: "!matrix.llvm && runner.os == 'Linux' && matrix.ghc == '9.10'"
         run: |
           cabal check
-          cabal haddock lib:randomized-median
-          cabal sdist
+          haddock_log=$(mktemp)
           sdist_dir=$(mktemp -d)
-          trap 'rm -rf "$sdist_dir"' EXIT
+          trap 'rm -rf "$sdist_dir" "$haddock_log"' EXIT
+          cabal haddock lib:randomized-median randomized-median:lib:internal 2>&1 | tee "$haddock_log"
+          if grep -Eq '^(Warning:|  Missing documentation for:)|^ *[0-9]{1,2}% \(' "$haddock_log"; then
+            echo "::error::Haddock reported warnings or incomplete documentation coverage"
+            exit 1
+          fi
+          if ! grep -q "100%.*in 'Statistics.Median.Randomized'" "$haddock_log" \
+            || ! grep -q "100%.*in 'Statistics.Median.Randomized.Internal.Select'" "$haddock_log"; then
+            echo "::error::Expected 100% Haddock coverage for public and internal libraries"
+            exit 1
+          fi
+          cabal sdist
           tar -xzf dist-newstyle/sdist/randomized-median-*.tar.gz -C "$sdist_dir"
           (cd "$sdist_dir"/randomized-median-* && cabal test --enable-tests)
           cabal test --prefer-oldest
