@@ -85,6 +85,7 @@ testProperties =
     , testProperty "lasVegasMedianMean matches sorted reference (Float)" propLasVegasMeanFloat
     , testProperty "lasVegasMedian is permutation-invariant" propPermutationInvariance
     , testProperty "pure and stateful APIs agree for fixed seed" propPureStatefulAgreement
+    , testProperty "pure and stateful APIs agree for fixed seed (large n=31..2000)" propPureStatefulAgreementLarge
     , testProperty "list wrappers agree with vector functions" propListWrappers
     ]
 
@@ -150,18 +151,39 @@ propPermutationInvariance seed1 seed2 (NonEmpty xs) =
       vShuffled = shuffleVec seed1 v
    in lasVegasMedian (mkStdGen seed2) v === lasVegasMedian (mkStdGen seed2) vShuffled
 
-propPureStatefulAgreement :: Int -> [Int] -> Property
-propPureStatefulAgreement seed xs =
+pureStatefulAgreementOn :: Int -> [Int] -> Property
+pureStatefulAgreementOn seed xs =
   let v1 = VU.fromList xs
       v2 = VU.force (VU.fromList xs)
+      r1 = V.fromList (map fromIntegral xs :: [Rational])
+      r2 = V.force r1
       pureRes = randomizedMedian (mkStdGen seed) v1
       withRes = fst (randomizedMedianWith (mkStdGen seed) v2)
       statefulRes = runSTGen_ (mkStdGen seed) (`randomizedMedianM` v2)
       lvPure = lasVegasMedian (mkStdGen seed) v1
+      lvWith = fst (lasVegasMedianWith (mkStdGen seed) v2)
       lvStateful = runSTGen_ (mkStdGen seed) (`lasVegasMedianM` v2)
+      pureMean = randomizedMedianMean (mkStdGen seed) r1
+      withMean = fst (randomizedMedianMeanWith (mkStdGen seed) r2)
+      statefulMean = runSTGen_ (mkStdGen seed) (`randomizedMedianMeanM` r2)
+      lvPureMean = lasVegasMedianMean (mkStdGen seed) r1
+      lvWithMean = fst (lasVegasMedianMeanWith (mkStdGen seed) r2)
+      lvStatefulMean = runSTGen_ (mkStdGen seed) (`lasVegasMedianMeanM` r2)
    in pureRes === withRes
         .&&. pureRes === statefulRes
+        .&&. lvPure === lvWith
         .&&. lvPure === lvStateful
+        .&&. pureMean === withMean
+        .&&. pureMean === statefulMean
+        .&&. lvPureMean === lvWithMean
+        .&&. lvPureMean === lvStatefulMean
+
+propPureStatefulAgreement :: Int -> [Int] -> Property
+propPureStatefulAgreement = pureStatefulAgreementOn
+
+propPureStatefulAgreementLarge :: Int -> Property
+propPureStatefulAgreementLarge seed =
+  forAll genLargeInts (pureStatefulAgreementOn seed)
 
 propListWrappers :: Int -> [Int] -> Property
 propListWrappers seed xs =
