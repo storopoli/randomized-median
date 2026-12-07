@@ -142,17 +142,19 @@ import System.Random.Stateful (
   uniformRM,
  )
 
--- | Maximum randomized retry attempts in 'lasVegasMedianM' before falling back
--- to 'exactBoundsM'. With a valid PRNG and total order, the probability of
--- hitting this cap is less than @0.43^64 < 10^-23@; the cap guarantees
--- termination even under degenerate generators or @NaN@ inputs.
+{- | Maximum randomized retry attempts in 'lasVegasMedianM' before falling back
+to 'exactBoundsM'. With a valid PRNG and total order, the probability of
+hitting this cap is less than @0.43^64 < 10^-23@; the cap guarantees
+termination even under degenerate generators or @NaN@ inputs.
+-}
 maxLasVegasAttempts :: Int
 maxLasVegasAttempts = 64
 {-# INLINE maxLasVegasAttempts #-}
 
--- | Branchless 'Bool' to @0@/@1@ conversion. On primitive comparisons GHC
--- cancels @dataToTag# . tagToEnum#@ into the raw comparison primop with no
--- conditional jump.
+{- | Branchless 'Bool' to @0@/@1@ conversion. On primitive comparisons GHC
+cancels @dataToTag# . tagToEnum#@ into the raw comparison primop with no
+conditional jump.
+-}
 boolToInt :: Bool -> Int
 boolToInt b = I# (dataToTag# b)
 {-# INLINE boolToInt #-}
@@ -551,8 +553,9 @@ exactBoundsM v !loRank !hiRank = do
 {-# SPECIALIZE exactBoundsM :: V.Vector Double -> Int -> Int -> ST s (Double, Double) #-}
 {-# SPECIALIZE exactBoundsM :: V.Vector Int -> Int -> Int -> ST s (Int, Int) #-}
 
--- | Pure-'RandomGen' entry point threading the PRNG strictly in registers (no
--- @STRef@ allocation during sampling).
+{- | Pure-'RandomGen' entry point threading the PRNG strictly in registers (no
+@STRef@ allocation during sampling).
+-}
 randomizedMedianBoundsPure ::
   forall v a g s.
   (VG.Vector v a, Ord a, RandomGen g) =>

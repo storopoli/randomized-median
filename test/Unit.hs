@@ -30,8 +30,9 @@ refMean xs =
         then Just (s !! mid)
         else Just ((s !! (mid - 1) + s !! mid) / 2)
 
--- | Degenerate constant generator that always outputs zero bits (used to verify
--- termination of 'lasVegasMedian' even with a broken RNG).
+{- | Degenerate constant generator that always outputs zero bits (used to verify
+termination of 'lasVegasMedian' even with a broken RNG).
+-}
 data BrokenGen = BrokenGen
 
 instance RandomGen BrokenGen where

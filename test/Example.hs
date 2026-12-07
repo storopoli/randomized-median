@@ -40,6 +40,7 @@ docsInSync = do
     (unlines (map bird exampleBlock) `isInfixOf` moduleDoc)
 
 -- example start
+
 -- | Compute the median of an unboxed vector with a deterministic seed.
 vectorExample :: Maybe Double
 vectorExample =
@@ -57,4 +58,5 @@ ioExample :: IO (Maybe Int)
 ioExample = do
   let xs = VU.fromList [1 .. 10001 :: Int]
   lasVegasMedianIO xs
+
 -- example end

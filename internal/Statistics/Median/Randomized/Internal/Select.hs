@@ -255,7 +255,7 @@ minInRange mv !lo !hi = do
     | i > hi = pure acc
     | otherwise = do
         x <- VGM.unsafeRead mv i
-        go (i + 1) (if x < acc then x else acc)
+        go (i + 1) (min x acc)
 {-# INLINE minInRange #-}
 
 {- | Maximum element in @mv[lo .. hi]@.
@@ -276,5 +276,5 @@ maxInRange mv !lo !hi = do
     | i > hi = pure acc
     | otherwise = do
         x <- VGM.unsafeRead mv i
-        go (i + 1) (if acc < x then x else acc)
+        go (i + 1) (max acc x)
 {-# INLINE maxInRange #-}
