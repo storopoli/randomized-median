@@ -8,7 +8,7 @@ import qualified Data.Vector.Generic.Mutable as VGM
 import qualified Data.Vector.Unboxed as VU
 import Statistics.Median.Randomized
 import System.Random (mkStdGen)
-import System.Random.Stateful (StatefulGen, runSTGen_, uniformRM)
+import System.Random.Stateful (StatefulGen, runSTGen, runSTGen_, uniformRM)
 import Test.QuickCheck (
   Gen,
   NonEmptyList (..),
@@ -85,6 +85,7 @@ testProperties =
     , testProperty "lasVegasMedianMean matches sorted reference (Float)" propLasVegasMeanFloat
     , testProperty "lasVegasMedian is permutation-invariant" propPermutationInvariance
     , testProperty "pure and stateful APIs agree for fixed seed" propPureStatefulAgreement
+    , testProperty "pure and stateful APIs agree for fixed seed (large n=31..2000)" propPureStatefulAgreementLarge
     , testProperty "list wrappers agree with vector functions" propListWrappers
     ]
 
@@ -150,18 +151,23 @@ propPermutationInvariance seed1 seed2 (NonEmpty xs) =
       vShuffled = shuffleVec seed1 v
    in lasVegasMedian (mkStdGen seed2) v === lasVegasMedian (mkStdGen seed2) vShuffled
 
+{- | The @*With@ functions run the pure-'RandomGen' sampler and the @*M@
+functions the 'StatefulGen' sampler. For the same seed both must return the
+same result and leave the generator in the same state.
+-}
 propPureStatefulAgreement :: Int -> [Int] -> Property
 propPureStatefulAgreement seed xs =
-  let v1 = VU.fromList xs
-      v2 = VU.force (VU.fromList xs)
-      pureRes = randomizedMedian (mkStdGen seed) v1
-      withRes = fst (randomizedMedianWith (mkStdGen seed) v2)
-      statefulRes = runSTGen_ (mkStdGen seed) (`randomizedMedianM` v2)
-      lvPure = lasVegasMedian (mkStdGen seed) v1
-      lvStateful = runSTGen_ (mkStdGen seed) (`lasVegasMedianM` v2)
-   in pureRes === withRes
-        .&&. pureRes === statefulRes
-        .&&. lvPure === lvStateful
+  let v = VU.fromList xs
+      rs = V.fromList (map fromIntegral xs :: [Rational])
+      g = mkStdGen seed
+   in randomizedMedianWith g v === runSTGen g (`randomizedMedianM` v)
+        .&&. lasVegasMedianWith g v === runSTGen g (`lasVegasMedianM` v)
+        .&&. randomizedMedianMeanWith g rs === runSTGen g (`randomizedMedianMeanM` rs)
+        .&&. lasVegasMedianMeanWith g rs === runSTGen g (`lasVegasMedianMeanM` rs)
+
+propPureStatefulAgreementLarge :: Int -> Property
+propPureStatefulAgreementLarge seed =
+  forAll genLargeInts (propPureStatefulAgreement seed)
 
 propListWrappers :: Int -> [Int] -> Property
 propListWrappers seed xs =

@@ -621,6 +621,28 @@ exactBoundsM v !loRank !hiRank = do
       pure (loVal, hiVal)
 {-# INLINE exactBoundsM #-}
 
+{- | Algorithm 3.1 sample size and bracket indices @sampleSize dIdx uIdx@.
+Only 'samplePlan' constructs it, which ensures @0 <= dIdx < uIdx < sampleSize@.
+-}
+data SamplePlan = SamplePlan !Int !Int !Int
+
+{- | Compute validated Algorithm 3.1 sampling parameters for a vector of length
+@n@, or 'Nothing' when the asymptotic bracket indices do not fall inside the
+sample (@n <= 30@).
+-}
+samplePlan :: Int -> Maybe SamplePlan
+samplePlan !n
+  | dIdx < 0 || uIdx >= sampleSize || dIdx >= uIdx = Nothing
+  | otherwise = Just (SamplePlan sampleSize dIdx uIdx)
+ where
+  !nD = fromIntegral n :: Double
+  !sqrtN = sqrt nD
+  !n34 = sqrtN * sqrt sqrtN
+  !sampleSize = ceiling n34 :: Int
+  !dIdx = floor (0.5 * n34 - sqrtN) - 1 :: Int
+  !uIdx = ceiling (0.5 * n34 + sqrtN) - 1 :: Int
+{-# INLINE samplePlan #-}
+
 {- | Pure-'RandomGen' entry point threading the generator directly without
 @STRef@ mutation during sampling.
 -}
@@ -632,11 +654,12 @@ randomizedMedianBoundsPure ::
   Int ->
   Int ->
   ST s (Maybe (a, a), g)
-randomizedMedianBoundsPure g0 v !loRank !hiRank
-  | dIdx < 0 || uIdx >= sampleSize || dIdx >= uIdx = do
+randomizedMedianBoundsPure g0 v !loRank !hiRank =
+  case samplePlan n of
+    Nothing -> do
       pair <- exactBoundsM v loRank hiRank
       pure (Just pair, g0)
-  | otherwise = do
+    Just plan@(SamplePlan sampleSize _ _) -> do
       sample :: VG.Mutable v s a <- VGM.unsafeNew sampleSize
       let fillSample !i !g
             | i >= sampleSize = pure g
@@ -647,16 +670,10 @@ randomizedMedianBoundsPure g0 v !loRank !hiRank
                       VGM.unsafeWrite sample i x
                       fillSample (i + 1) g'
       g1 <- fillSample 0 g0
-      res <- resolveFromSampleM v sample sampleSize dIdx uIdx loRank hiRank
+      res <- resolveFromSampleM v sample plan loRank hiRank
       pure (res, g1)
  where
   !n = VG.length v
-  !nD = fromIntegral n :: Double
-  !sqrtN = sqrt nD
-  !n34 = sqrtN * sqrt sqrtN
-  !sampleSize = ceiling n34 :: Int
-  !dIdx = floor (0.5 * n34 - sqrtN) - 1 :: Int
-  !uIdx = ceiling (0.5 * n34 + sqrtN) - 1 :: Int
 {-# INLINE randomizedMedianBoundsPure #-}
 
 -- | Stateful-'StatefulGen' entry point.
@@ -668,10 +685,10 @@ randomizedMedianBoundsM ::
   Int ->
   Int ->
   m (Maybe (a, a))
-randomizedMedianBoundsM gen v !loRank !hiRank
-  | dIdx < 0 || uIdx >= sampleSize || dIdx >= uIdx =
-      Just <$> exactBoundsM v loRank hiRank
-  | otherwise = do
+randomizedMedianBoundsM gen v !loRank !hiRank =
+  case samplePlan n of
+    Nothing -> Just <$> exactBoundsM v loRank hiRank
+    Just plan@(SamplePlan sampleSize _ _) -> do
       sample :: VG.Mutable v (PrimState m) a <- VGM.unsafeNew sampleSize
       let fillSample !i
             | i >= sampleSize = pure ()
@@ -681,32 +698,24 @@ randomizedMedianBoundsM gen v !loRank !hiRank
                 VGM.unsafeWrite sample i x
                 fillSample (i + 1)
       fillSample 0
-      resolveFromSampleM v sample sampleSize dIdx uIdx loRank hiRank
+      resolveFromSampleM v sample plan loRank hiRank
  where
   !n = VG.length v
-  !nD = fromIntegral n :: Double
-  !sqrtN = sqrt nD
-  !n34 = sqrtN * sqrt sqrtN
-  !sampleSize = ceiling n34 :: Int
-  !dIdx = floor (0.5 * n34 - sqrtN) - 1 :: Int
-  !uIdx = ceiling (0.5 * n34 + sqrtN) - 1 :: Int
 {-# INLINE randomizedMedianBoundsM #-}
 
 {- | Steps 2–8 of Mitzenmacher & Upfal Algorithm 3.1 given the filled sample
-buffer @sample@ of length @sampleSize@.
+buffer @sample@ and its validated @SamplePlan@.
 -}
 resolveFromSampleM ::
   forall v a m.
   (VG.Vector v a, Ord a, PrimMonad m) =>
   v a ->
   VG.Mutable v (PrimState m) a ->
-  Int ->
-  Int ->
-  Int ->
+  SamplePlan ->
   Int ->
   Int ->
   m (Maybe (a, a))
-resolveFromSampleM v sample !sampleSize !dIdx !uIdx !loRank !hiRank = do
+resolveFromSampleM v sample (SamplePlan !sampleSize !dIdx !uIdx) !loRank !hiRank = do
   let !n = VG.length v
 
   -- Steps 2-4: Select bracket elements d and u from R in O(n^(3/4)) average-case time.
