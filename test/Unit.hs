@@ -177,7 +177,7 @@ testMidpointEdgeCases :: IO ()
 testMidpointEdgeCases = do
   let g = mkStdGen 42
       posInf = 1 / 0 :: Double
-      negInf = -1 / 0 :: Double
+      negInf = -(1 / 0) :: Double
 
   -- Large positive Double (sum overflows, midpoint is finite 1.25e308).
   let largePos = VU.fromList [1.0e308, 1.5e308 :: Double]
