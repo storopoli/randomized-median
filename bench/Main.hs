@@ -30,7 +30,7 @@ shuffleInPlace gen mv = go (VGM.length mv - 1)
 
 -- | Independent seeds for input shuffling and algorithm sampling.
 shuffleSeed :: Int
-shuffleSeed = 12345
+shuffleSeed = 12_345
 
 sampleSeed :: StdGen
 sampleSeed = mkStdGen 42

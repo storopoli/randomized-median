@@ -2,4 +2,4 @@
 # take the zero-allocation path instead of allocating the middle buffer.
 - ignore:
     name: "Use >="
-    within: [Statistics.Median.Randomized]
+    within: [Statistics.Median.Randomized.resolveFromSampleM]
