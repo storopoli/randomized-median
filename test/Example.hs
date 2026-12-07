@@ -4,7 +4,7 @@ sync.
 -}
 module Example (testExample, vectorExample, evenMeanExample, ioExample) where
 
-import Data.List (isPrefixOf, stripPrefix)
+import Data.List (isPrefixOf)
 -- example imports start
 import qualified Data.Vector.Unboxed as VU
 import Statistics.Median.Randomized
@@ -39,35 +39,11 @@ extractBetween label from to ls =
                 then assertFailure (label <> ": empty block between markers")
                 else pure trimmed
 
-extractHaskellFence :: String -> [String] -> IO [String]
-extractHaskellFence label block =
-  case block of
-    ("```haskell" : rest) ->
-      case reverse rest of
-        ("```" : bodyRev) -> pure (reverse bodyRev)
-        _ -> assertFailure (label <> ": expected closing ``` fence")
-    _ -> assertFailure (label <> ": expected opening ```haskell fence")
-
-extractHaddockUsage :: String -> [String] -> IO [String]
-extractHaddockUsage label ls =
-  case break (== "== Usage") ls of
-    (_, []) -> assertFailure (label <> ": missing '== Usage' section")
-    (_, _ : afterUsage) ->
-      let birdLines = takeWhile (">" `isPrefixOf`) (dropWhile null afterUsage)
-          unbird l =
-            case stripPrefix "> " l of
-              Just rest -> pure rest
-              Nothing ->
-                if l == ">"
-                  then pure ""
-                  else assertFailure (label <> ": malformed bird-track line " <> show l)
-       in if null birdLines
-            then assertFailure (label <> ": empty '== Usage' bird-track block")
-            else traverse unbird birdLines
-
-{- | The imports and code between the markers below must appear verbatim as the
-entire Haskell example block in README.md and the entire @== Usage@ bird-track
-block in the module header of "Statistics.Median.Randomized".
+{- | The imports and code between the markers in this file must appear verbatim
+as the whole fenced block between the @example start@/@example end@ markers in
+README.md, and as the bird-track block opening the @== Usage@ section of
+"Statistics.Median.Randomized". The expected block is never empty, so a missing
+or renamed marker on the documentation side also fails the equality checks.
 -}
 docsInSync :: Assertion
 docsInSync = do
@@ -76,15 +52,18 @@ docsInSync = do
   moduleDoc <- lines <$> readFile "lib/Statistics/Median/Randomized.hs"
   exampleImports <- extractBetween "test/Example.hs imports" "-- example imports start" "-- example imports end" source
   exampleBody <- extractBetween "test/Example.hs body" "-- example start" "-- example end" source
-  let expectedExample = exampleImports <> [""] <> exampleBody
   readmeBlock <- extractBetween "README.md" "<!-- example start -->" "<!-- example end -->" readme
-  readmeCode <- extractHaskellFence "README.md" readmeBlock
-  assertEqual "README.md example matches test/Example.hs verbatim" expectedExample readmeCode
-  haddockCode <- extractHaddockUsage "lib/Statistics/Median/Randomized.hs" moduleDoc
+  let example = exampleImports <> [""] <> exampleBody
+      bird l = if null l then ">" else "> " <> l
+      usageBlock = takeWhile (">" `isPrefixOf`) (dropWhile null (drop 1 (dropWhile (/= "== Usage") moduleDoc)))
   assertEqual
-    "lib/Statistics/Median/Randomized.hs Usage example matches test/Example.hs verbatim"
-    expectedExample
-    haddockCode
+    "README.md example block matches test/Example.hs verbatim"
+    (["```haskell"] <> example <> ["```"])
+    readmeBlock
+  assertEqual
+    "lib/Statistics/Median/Randomized.hs '== Usage' block matches test/Example.hs verbatim"
+    (map bird example)
+    usageBlock
 
 -- example start
 
