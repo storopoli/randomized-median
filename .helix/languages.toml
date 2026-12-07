@@ -2,11 +2,6 @@
 name = "haskell"
 auto-format = true
 
-[[language]]
-name = "nix"
-formatter = {command = "nixfmt"}
-auto-format = true
-
 [language-server.haskell-language-server.config]
 "formattingProvider" = "fourmolu"
 cabalFormattingProvider = 'cabal-fmt'
