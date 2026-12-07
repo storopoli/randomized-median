@@ -621,7 +621,9 @@ exactBoundsM v !loRank !hiRank = do
       pure (loVal, hiVal)
 {-# INLINE exactBoundsM #-}
 
--- | Validated Algorithm 3.1 sampling parameters guaranteeing @0 <= dIdx < uIdx < sampleSize@.
+{- | Algorithm 3.1 sample size and bracket indices @sampleSize dIdx uIdx@.
+Only 'samplePlan' constructs it, which ensures @0 <= dIdx < uIdx < sampleSize@.
+-}
 data SamplePlan = SamplePlan !Int !Int !Int
 
 {- | Compute validated Algorithm 3.1 sampling parameters for a vector of length

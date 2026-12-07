@@ -6,9 +6,8 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Generic as VG
 import qualified Data.Vector.Generic.Mutable as VGM
 import qualified Data.Vector.Unboxed as VU
-import Data.Word (Word64)
 import Statistics.Median.Randomized
-import System.Random (RandomGen (..), StdGen, mkStdGen)
+import System.Random (mkStdGen)
 import System.Random.Stateful (StatefulGen, runSTGen, runSTGen_, uniformRM)
 import Test.QuickCheck (
   Gen,
@@ -152,45 +151,23 @@ propPermutationInvariance seed1 seed2 (NonEmpty xs) =
       vShuffled = shuffleVec seed1 v
    in lasVegasMedian (mkStdGen seed2) v === lasVegasMedian (mkStdGen seed2) vShuffled
 
-pureStatefulAgreementOn :: Int -> [Int] -> Property
-pureStatefulAgreementOn seed xs =
-  let v1 = VU.fromList xs
-      v2 = VU.force (VU.fromList xs)
-      r1 = V.fromList (map fromIntegral xs :: [Rational])
-      r2 = V.force r1
-      genState :: StdGen -> Word64
-      genState = fst . genWord64
-      pureRes = randomizedMedian (mkStdGen seed) v1
-      (withRes, gWith) = randomizedMedianWith (mkStdGen seed) v2
-      (statefulRes, gStateful) = runSTGen (mkStdGen seed) (`randomizedMedianM` v2)
-      lvPure = lasVegasMedian (mkStdGen seed) v1
-      (lvWith, gLvWith) = lasVegasMedianWith (mkStdGen seed) v2
-      (lvStateful, gLvStateful) = runSTGen (mkStdGen seed) (`lasVegasMedianM` v2)
-      pureMean = randomizedMedianMean (mkStdGen seed) r1
-      (withMean, gWithMean) = randomizedMedianMeanWith (mkStdGen seed) r2
-      (statefulMean, gStatefulMean) = runSTGen (mkStdGen seed) (`randomizedMedianMeanM` r2)
-      lvPureMean = lasVegasMedianMean (mkStdGen seed) r1
-      (lvWithMean, gLvWithMean) = lasVegasMedianMeanWith (mkStdGen seed) r2
-      (lvStatefulMean, gLvStatefulMean) = runSTGen (mkStdGen seed) (`lasVegasMedianMeanM` r2)
-   in pureRes === withRes
-        .&&. pureRes === statefulRes
-        .&&. genState gWith === genState gStateful
-        .&&. lvPure === lvWith
-        .&&. lvPure === lvStateful
-        .&&. genState gLvWith === genState gLvStateful
-        .&&. pureMean === withMean
-        .&&. pureMean === statefulMean
-        .&&. genState gWithMean === genState gStatefulMean
-        .&&. lvPureMean === lvWithMean
-        .&&. lvPureMean === lvStatefulMean
-        .&&. genState gLvWithMean === genState gLvStatefulMean
-
+{- | The @*With@ functions run the pure-'RandomGen' sampler and the @*M@
+functions the 'StatefulGen' sampler. For the same seed both must return the
+same result and leave the generator in the same state.
+-}
 propPureStatefulAgreement :: Int -> [Int] -> Property
-propPureStatefulAgreement = pureStatefulAgreementOn
+propPureStatefulAgreement seed xs =
+  let v = VU.fromList xs
+      rs = V.fromList (map fromIntegral xs :: [Rational])
+      g = mkStdGen seed
+   in randomizedMedianWith g v === runSTGen g (`randomizedMedianM` v)
+        .&&. lasVegasMedianWith g v === runSTGen g (`lasVegasMedianM` v)
+        .&&. randomizedMedianMeanWith g rs === runSTGen g (`randomizedMedianMeanM` rs)
+        .&&. lasVegasMedianMeanWith g rs === runSTGen g (`lasVegasMedianMeanM` rs)
 
 propPureStatefulAgreementLarge :: Int -> Property
 propPureStatefulAgreementLarge seed =
-  forAll genLargeInts (pureStatefulAgreementOn seed)
+  forAll genLargeInts (propPureStatefulAgreement seed)
 
 propListWrappers :: Int -> [Int] -> Property
 propListWrappers seed xs =
