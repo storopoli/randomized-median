@@ -68,6 +68,7 @@ jobs:
       - name: Check Hackage readiness (cabal check, haddock, sdist, oldest bounds)
         if: "!matrix.llvm && runner.os == 'Linux' && matrix.ghc == '9.10'"
         run: |
+          set -o pipefail
           cabal check
           haddock_log=$(mktemp)
           sdist_dir=$(mktemp -d)
