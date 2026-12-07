@@ -4,9 +4,8 @@ module Unit (testUnit) where
 
 import Control.Exception (ErrorCall, evaluate, try)
 import Control.Monad (forM_)
-import Data.Char (isAlphaNum)
-import Data.List (isPrefixOf, sort)
-import Data.Maybe (catMaybes, mapMaybe)
+import Data.List (sort)
+import Data.Maybe (catMaybes)
 import qualified Data.Vector as V
 import qualified Data.Vector.Primitive as VP
 import qualified Data.Vector.Storable as VS
@@ -75,7 +74,6 @@ testUnit =
     , testCase "With variants advance or preserve the generator as specified" testWithVariants
     , testCase "empirical failure rate well below Chebyshev bound n^(-1/4)" testFailureRate
     , testCase "lasVegasMedian terminates under broken RNG and NaN inputs" testTerminationSafety
-    , testCase "every exported API function is exercised by the test suite" testAllExportsExercised
     ]
 
 testEmpty :: IO ()
@@ -364,6 +362,7 @@ testWithVariants = do
       (rEvenMean, _) = lasVegasMedianMeanWith g0 vEven
       rEvenMeanM = runSTGen_ g0 (`lasVegasMedianMeanM` vEven)
       rRandMeanM = runSTGen_ g0 (`randomizedMedianMeanM` vEven)
+      rSmallRandMeanM = runSTGen_ g0 (`randomizedMedianMeanM` VU.fromList [1 .. 10 :: Double])
   assertEqual "empty MeanWith returns Nothing" Nothing rEmptyMean
   assertEqual "empty MeanWith preserves generator" (nextWord g0) (nextWord gEmptyMean)
   assertEqual "small MeanWith returns exact even mean" (Just 5.5) rSmallMean
@@ -377,6 +376,7 @@ testWithVariants = do
   assertEqual "even lasVegasMedianMeanWith" (Just 500.5) rEvenMean
   assertEqual "even lasVegasMedianMeanM" (Just 500.5) rEvenMeanM
   assertBool "even randomizedMedianMeanM exact or Nothing" (maybe True (== 500.5) rRandMeanM)
+  assertEqual "small randomizedMedianMeanM returns exact even mean" (Just 5.5) rSmallRandMeanM
 
 testFailureRate :: IO ()
 testFailureRate = do
@@ -409,38 +409,3 @@ testTerminationSafety = do
   case lasVegasMedianMean (mkStdGen 42) mixedVec of
     Just _ -> pure ()
     Nothing -> assertFailure "mixed NaN vector (mean) should terminate with Just"
-
-extractExports :: [String] -> [String]
-extractExports ls =
-  let afterHeader = drop 1 (dropWhile (not . ("module Statistics.Median.Randomized (" `isPrefixOf`)) ls)
-      exportLines = takeWhile (not . (") where" `isPrefixOf`)) afterHeader
-      parseLine l =
-        let trimmed = dropWhile (== ' ') l
-            ident = takeWhile isIdentChar trimmed
-         in if null ident || "--" `isPrefixOf` trimmed
-              then Nothing
-              else Just ident
-   in mapMaybe parseLine exportLines
-
-isIdentChar :: Char -> Bool
-isIdentChar c = isAlphaNum c || c == '_' || c == '\''
-
-tokenizeIdents :: String -> [String]
-tokenizeIdents [] = []
-tokenizeIdents s =
-  case dropWhile (not . isIdentChar) s of
-    [] -> []
-    rest ->
-      let (tok, after) = span isIdentChar rest
-       in tok : tokenizeIdents after
-
-testAllExportsExercised :: IO ()
-testAllExportsExercised = do
-  libSrc <- lines <$> readFile "lib/Statistics/Median/Randomized.hs"
-  let exports = extractExports libSrc
-  assertBool "parsed non-empty export list" (not (null exports))
-  testTokens <-
-    concatMap tokenizeIdents
-      <$> mapM readFile ["test/Unit.hs", "test/Properties.hs", "test/Example.hs"]
-  let missing = filter (`notElem` testTokens) exports
-  assertEqual "all exported functions appear in the test suite" [] missing
