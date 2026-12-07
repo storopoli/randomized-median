@@ -13,6 +13,7 @@ import qualified Data.Vector.Unboxed as VU
 import Data.Word (Word64)
 import Statistics.Median.Randomized
 import System.Random (RandomGen (..), StdGen, mkStdGen, uniformR)
+import System.Random.Stateful (runSTGen_)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
@@ -80,9 +81,17 @@ testEmpty = do
   let emptyU = VU.empty :: VU.Vector Double
       g = mkStdGen 42
   assertEqual "randomizedMedian" Nothing (randomizedMedian g emptyU)
+  assertEqual "randomizedMedianWith" Nothing (fst (randomizedMedianWith g emptyU))
+  assertEqual "randomizedMedianM" Nothing (runSTGen_ g (`randomizedMedianM` emptyU))
   assertEqual "randomizedMedianMean" Nothing (randomizedMedianMean g emptyU)
+  assertEqual "randomizedMedianMeanWith" Nothing (fst (randomizedMedianMeanWith g emptyU))
+  assertEqual "randomizedMedianMeanM" Nothing (runSTGen_ g (`randomizedMedianMeanM` emptyU))
   assertEqual "lasVegasMedian" Nothing (lasVegasMedian g emptyU)
+  assertEqual "lasVegasMedianWith" Nothing (fst (lasVegasMedianWith g emptyU))
+  assertEqual "lasVegasMedianM" Nothing (runSTGen_ g (`lasVegasMedianM` emptyU))
   assertEqual "lasVegasMedianMean" Nothing (lasVegasMedianMean g emptyU)
+  assertEqual "lasVegasMedianMeanWith" Nothing (fst (lasVegasMedianMeanWith g emptyU))
+  assertEqual "lasVegasMedianMeanM" Nothing (runSTGen_ g (`lasVegasMedianMeanM` emptyU))
   assertEqual "exactMedian" Nothing (exactMedian emptyU)
   assertEqual "exactMedianMean" Nothing (exactMedianMean emptyU)
   assertEqual "randomizedMedianList" Nothing (randomizedMedianList g ([] :: [Double]))
@@ -218,18 +227,33 @@ testMidpointEdgeCases = do
     Just m -> assertBool "[-Inf, +Inf] yields NaN" (isNaN m)
     Nothing -> assertFailure "expected Just NaN for [-Inf, +Inf]"
 
+assertForced :: String -> IO (Maybe a) -> IO ()
+assertForced label action = do
+  res <- tryErrorCall (action >>= evaluate)
+  assertBool (label <> " forces payload before returning Just") (either (const True) (const False) res)
+ where
+  tryErrorCall :: IO b -> IO (Either ErrorCall b)
+  tryErrorCall = try
+
 testStrictness :: IO ()
 testStrictness = do
   let g = mkStdGen 42
-      -- Boxed singleton whose payload is bottom: forcing the Maybe to WHNF must
+      -- Boxed singletons whose payload is bottom: forcing the Maybe to WHNF must
       -- force the payload rather than returning Just <thunk>.
-      v = V.singleton (error "forced median" :: Int)
-  resExact <- try (evaluate (exactMedian v)) :: IO (Either ErrorCall (Maybe Int))
-  assertBool "exactMedian forces payload before returning Just" (either (const True) (const False) resExact)
-  resLasVegas <- try (evaluate (lasVegasMedian g v)) :: IO (Either ErrorCall (Maybe Int))
-  assertBool "lasVegasMedian forces payload before returning Just" (either (const True) (const False) resLasVegas)
-  resRand <- try (evaluate (randomizedMedian g v)) :: IO (Either ErrorCall (Maybe Int))
-  assertBool "randomizedMedian forces payload before returning Just" (either (const True) (const False) resRand)
+      vInt = V.singleton (error "forced median" :: Int)
+      vDouble = V.singleton (error "forced median" :: Double)
+  assertForced "exactMedian" (pure (exactMedian vInt))
+  assertForced "exactMedianMean" (pure (exactMedianMean vDouble))
+  assertForced "lasVegasMedian" (pure (lasVegasMedian g vInt))
+  assertForced "lasVegasMedianMean" (pure (lasVegasMedianMean g vDouble))
+  assertForced "randomizedMedian" (pure (randomizedMedian g vInt))
+  assertForced "randomizedMedianMean" (pure (randomizedMedianMean g vDouble))
+  assertForced "randomizedMedianM" (pure (runSTGen_ g (`randomizedMedianM` vInt)))
+  assertForced "randomizedMedianMeanM" (pure (runSTGen_ g (`randomizedMedianMeanM` vDouble)))
+  assertForced "lasVegasMedianM" (pure (runSTGen_ g (`lasVegasMedianM` vInt)))
+  assertForced "lasVegasMedianMeanM" (pure (runSTGen_ g (`lasVegasMedianMeanM` vDouble)))
+  assertForced "lasVegasMedianIO" (lasVegasMedianIO vInt)
+  assertForced "lasVegasMedianMeanIO" (lasVegasMedianMeanIO vDouble)
 
 testMidOverflowPath :: IO ()
 testMidOverflowPath = do
@@ -328,13 +352,31 @@ testWithVariants = do
   assertEqual "lasVegasMedianWith result matches manual loop" rManual rLV
   assertEqual "lasVegasMedianWith generator matches manual loop" (nextWord gManual) (nextWord gLV)
 
-  -- Mean variants also advance the generator.
-  let (rMean, gMean) = randomizedMedianMeanWith g0 v
+  -- Mean variants also preserve/advance the generator and compute even-length means.
+  let (rEmptyMean, gEmptyMean) = randomizedMedianMeanWith g0 (VU.empty :: VU.Vector Double)
+      (rSmallMean, gSmallMean) = randomizedMedianMeanWith g0 (VU.fromList [1 .. 10 :: Double])
+      (rSmallLVMean, gSmallLVMean) = lasVegasMedianMeanWith g0 (VU.fromList [1 .. 10 :: Double])
+      vEven = VU.fromList [1 .. 1_000 :: Double]
+      (rMean, gMean) = randomizedMedianMeanWith g0 v
       (rLVMean, gLVMean) = lasVegasMedianMeanWith g0 v
+      (rEvenMean, _) = lasVegasMedianMeanWith g0 vEven
+      rEvenMeanM = runSTGen_ g0 (`lasVegasMedianMeanM` vEven)
+      rRandMeanM = runSTGen_ g0 (`randomizedMedianMeanM` vEven)
+      rSmallRandMeanM = runSTGen_ g0 (`randomizedMedianMeanM` VU.fromList [1 .. 10 :: Double])
+  assertEqual "empty MeanWith returns Nothing" Nothing rEmptyMean
+  assertEqual "empty MeanWith preserves generator" (nextWord g0) (nextWord gEmptyMean)
+  assertEqual "small MeanWith returns exact even mean" (Just 5.5) rSmallMean
+  assertEqual "small MeanWith preserves generator" (nextWord g0) (nextWord gSmallMean)
+  assertEqual "small lasVegasMedianMeanWith returns exact even mean" (Just 5.5) rSmallLVMean
+  assertEqual "small lasVegasMedianMeanWith preserves generator" (nextWord g0) (nextWord gSmallLVMean)
   assertBool "rMean exact or Nothing" (maybe True (== 501.0) rMean)
   assertEqual "gMean matches sampleSize draws" (nextWord expectedG1) (nextWord gMean)
   assertEqual "rLVMean exact" (Just 501.0) rLVMean
   assertEqual "gLVMean matches manual loop" (nextWord gManual) (nextWord gLVMean)
+  assertEqual "even lasVegasMedianMeanWith" (Just 500.5) rEvenMean
+  assertEqual "even lasVegasMedianMeanM" (Just 500.5) rEvenMeanM
+  assertBool "even randomizedMedianMeanM exact or Nothing" (maybe True (== 500.5) rRandMeanM)
+  assertEqual "small randomizedMedianMeanM returns exact even mean" (Just 5.5) rSmallRandMeanM
 
 testFailureRate :: IO ()
 testFailureRate = do
@@ -359,3 +401,11 @@ testTerminationSafety = do
   case lasVegasMedian (mkStdGen 1) nanVec of
     Just x -> assertBool "NaN vector terminates with NaN" (isNaN x)
     Nothing -> assertFailure "non-empty vector should return Just"
+  -- Mixed finite + NaN vector exercises the d < u interior-buffer scan path.
+  let mixedVec = VU.fromList ([1 .. 450] <> replicate 100 nan <> [451 .. 900])
+  case lasVegasMedian (mkStdGen 42) mixedVec of
+    Just _ -> pure ()
+    Nothing -> assertFailure "mixed NaN vector should terminate with Just"
+  case lasVegasMedianMean (mkStdGen 42) mixedVec of
+    Just _ -> pure ()
+    Nothing -> assertFailure "mixed NaN vector (mean) should terminate with Just"
