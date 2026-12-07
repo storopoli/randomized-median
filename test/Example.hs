@@ -4,12 +4,14 @@ sync.
 -}
 module Example (testExample, vectorExample, evenMeanExample, ioExample) where
 
-import Data.List (isInfixOf)
+import Data.List (isPrefixOf)
+-- example imports start
 import qualified Data.Vector.Unboxed as VU
 import Statistics.Median.Randomized
 import System.Random (mkStdGen)
+-- example imports end
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, testCase)
+import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure, testCase)
 
 testExample :: TestTree
 testExample =
@@ -21,23 +23,47 @@ testExample =
     , testCase "the README and module documentation show this code verbatim" docsInSync
     ]
 
-{- | The code between the markers below must appear verbatim in README.md and,
-behind Haddock bird tracks, in the module header of
-"Statistics.Median.Randomized".
+trimBlankLines :: [String] -> [String]
+trimBlankLines = dropWhile null . reverse . dropWhile null . reverse
+
+extractBetween :: String -> String -> String -> [String] -> IO [String]
+extractBetween label from to ls =
+  case break (== from) ls of
+    (_, []) -> assertFailure (label <> ": missing start marker " <> show from)
+    (_, _ : afterStart) ->
+      case break (== to) afterStart of
+        (_, []) -> assertFailure (label <> ": missing end marker " <> show to)
+        (inner, _) ->
+          let trimmed = trimBlankLines inner
+           in if null trimmed
+                then assertFailure (label <> ": empty block between markers")
+                else pure trimmed
+
+{- | The imports and code between the markers in this file must appear verbatim
+as the whole fenced block between the @example start@/@example end@ markers in
+README.md, and as the bird-track block opening the @== Usage@ section of
+"Statistics.Median.Randomized". The expected block is never empty, so a missing
+or renamed marker on the documentation side also fails the equality checks.
 -}
 docsInSync :: Assertion
 docsInSync = do
-  source <- readFile "test/Example.hs"
-  readme <- readFile "README.md"
-  moduleDoc <- readFile "lib/Statistics/Median/Randomized.hs"
-  let trim = dropWhile null . reverse . dropWhile null . reverse
-      region from to = trim (takeWhile (/= to) (drop 1 (dropWhile (/= from) (lines source))))
+  source <- lines <$> readFile "test/Example.hs"
+  readme <- lines <$> readFile "README.md"
+  moduleDoc <- lines <$> readFile "lib/Statistics/Median/Randomized.hs"
+  exampleImports <- extractBetween "test/Example.hs imports" "-- example imports start" "-- example imports end" source
+  exampleBody <- extractBetween "test/Example.hs body" "-- example start" "-- example end" source
+  readmeBlock <- extractBetween "README.md" "<!-- example start -->" "<!-- example end -->" readme
+  let example = exampleImports <> [""] <> exampleBody
       bird l = if null l then ">" else "> " <> l
-      exampleBlock = region "-- example start" "-- example end"
-  assertBool "README.md contains the example" (unlines exampleBlock `isInfixOf` readme)
-  assertBool
-    "lib/Statistics/Median/Randomized.hs contains the example"
-    (unlines (map bird exampleBlock) `isInfixOf` moduleDoc)
+      usageBlock = takeWhile (">" `isPrefixOf`) (dropWhile null (drop 1 (dropWhile (/= "== Usage") moduleDoc)))
+  assertEqual
+    "README.md example block matches test/Example.hs verbatim"
+    (["```haskell"] <> example <> ["```"])
+    readmeBlock
+  assertEqual
+    "lib/Statistics/Median/Randomized.hs '== Usage' block matches test/Example.hs verbatim"
+    (map bird example)
+    usageBlock
 
 -- example start
 
